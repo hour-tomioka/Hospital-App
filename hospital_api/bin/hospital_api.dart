@@ -1,8 +1,31 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hospital_api/controllers/doctor_controller.dart';
+import 'package:hospital_api/controllers/doctor_portal_controller.dart';
+import 'package:hospital_api/routes/doctor_routes.dart';
+
+import 'package:hospital_api/controllers/admin_controller.dart';
+import 'package:hospital_api/routes/admin_routes.dart';
+
+import 'package:hospital_api/controllers/appointment_controller.dart';
+import 'package:hospital_api/routes/appointment_routes.dart';
+
+import 'package:hospital_api/controllers/patient_controller.dart';
+import 'package:hospital_api/routes/patient_routes.dart';
+
+import 'package:hospital_api/controllers/payment_controller.dart';
+import 'package:hospital_api/routes/payment_routes.dart';
+
+import 'package:hospital_api/controllers/auth_controller.dart';
+import 'package:hospital_api/routes/auth_routes.dart';
+
+import 'package:dotenv/dotenv.dart';
 import 'package:hospital_api/config/database.dart';
-import 'package:mongo_dart/mongo_dart.dart';
+import 'package:hospital_api/middleware/auth_middleware.dart';
+import 'package:hospital_api/services/appointment_expiry.dart';
+import 'package:hospital_api/services/auth_service.dart';
+import 'package:hospital_api/services/cutluy_service.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
@@ -11,7 +34,100 @@ Future<void> main() async {
   try {
     final db = await connectDatabase();
 
+    // Stops the same email being registered twice, even at the same moment.
+    try {
+      await db.collection('users').createIndex(key: 'email', unique: true);
+    } catch (e) {
+      print('Warning: could not create the unique email index: $e');
+    }
+
+    // One login per doctor, even if two requests arrive at the same moment.
+    // Only doctor accounts have a doctorId, so the other users are ignored.
+    try {
+      await db
+          .collection('users')
+          .createIndex(key: 'doctorId', unique: true, sparse: true);
+    } catch (e) {
+      print('Warning: could not create the unique doctorId index: $e');
+    }
+
+    // Stops two active appointments taking the same doctor, date and time.
+    // Cancelled appointments have no slotKey, so they are not counted.
+    try {
+      await db
+          .collection('appointments')
+          .createIndex(key: 'slotKey', unique: true, sparse: true);
+    } catch (e) {
+      print('Warning: could not create the unique slot index: $e');
+    }
+
+    // Fails here, at startup, if JWT_SECRET is missing from .env.
+    final authService = AuthService.fromEnv();
+
+    // Fails here, at startup, if CUTLUY_API_KEY is missing from .env.
+    final cutLuyService = CutLuyService.fromEnv();
+
+    if (!cutLuyService.hasWebhookSecret) {
+      print(
+        'Warning: CUTLUY_WEBHOOK_SECRET is not set. Webhooks will be refused; '
+        'payments are then only confirmed through the status endpoint.',
+      );
+    }
+
+    // Appointment fee in US dollars (CutLuy only takes USD).
+    final env = DotEnv(includePlatformEnvironment: true)..load();
+    final configuredFee = double.tryParse(
+      env['APPOINTMENT_FEE_USD']?.trim() ?? '',
+    );
+    final appointmentFeeUsd = configuredFee != null && configuredFee >= 0.01
+        ? configuredFee
+        : 0.25;
+
+    print('Appointment fee: $appointmentFeeUsd USD');
+
+    // Unpaid appointments expire after PAYMENT_DEADLINE_MINUTES (default 15).
+    final expiry = AppointmentExpiry.fromEnv(db);
+
+    print('Payment deadline: ${expiry.deadline.inMinutes} minutes');
+
     final router = Router();
+
+    // Auth Controller
+    final authController = AuthController(db: db, authService: authService);
+    registerAuthRoutes(router, authController);
+
+    // Doctor Controller
+    final doctorController = DoctorController(db);
+    registerDoctorRoutes(router, doctorController);
+
+    // What a logged-in doctor can do (/api/doctor/...)
+    registerDoctorPortalRoutes(router, DoctorPortalController(db));
+
+    // Admin Controller (/api/admin/...)
+    registerAdminRoutes(
+      router,
+      AdminController(db: db, authService: authService),
+    );
+
+    // Appointment Controller
+    final appointmentController = AppointmentController(
+      db,
+      appointmentFeeUsd: appointmentFeeUsd,
+      expiry: expiry,
+    );
+    registerAppointmentRoutes(router, appointmentController);
+
+    // Patient Controller
+    final patientController = PatientController(db, authService);
+    registerPatientRoutes(router, patientController);
+
+    // Payment Controller
+    final paymentController = PaymentController(
+      db: db,
+      cutLuy: cutLuyService,
+      expiry: expiry,
+    );
+    registerPaymentRoutes(router, paymentController);
 
     // Test API
     router.get('/api/test', (Request request) {
@@ -21,401 +137,19 @@ Future<void> main() async {
       );
     });
 
-    // Get all doctors
-    router.get('/api/doctors', (Request request) async {
-      final doctors = await db.collection('doctors').find().toList();
-
-      final result = doctors.map((doctor) {
-        return {
-          'id': doctor['_id'].toString(),
-          'name': doctor['name'],
-          'specialty': doctor['specialty'],
-          'hospital': doctor['hospital'],
-          'rating': doctor['rating'],
-          'reviewCount': doctor['reviewCount'],
-          'experience': doctor['experience'],
-          'languages': doctor['languages'],
-          'available': doctor['available'],
-        };
-      }).toList();
-
-      return Response.ok(
-        jsonEncode(result),
-        headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-      );
-    });
-
-    // Get doctor by ID
-    router.get('/api/doctors/<id>', (Request request, String id) async {
-      try {
-        final doctorId = ObjectId.fromHexString(id);
-
-        final doctor = await db
-            .collection('doctors')
-            .findOne(where.eq('_id', doctorId));
-
-        if (doctor == null) {
-          return Response.notFound(
-            jsonEncode({'message': 'Doctor not found'}),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-          );
-        }
-
-        final result = {
-          'id': doctor['_id'].toString(),
-          'name': doctor['name'],
-          'specialty': doctor['specialty'],
-          'hospital': doctor['hospital'],
-          'rating': doctor['rating'],
-          'reviewCount': doctor['reviewCount'],
-          'experience': doctor['experience'],
-          'languages': doctor['languages'],
-          'available': doctor['available'],
-        };
-
-        return Response.ok(
-          jsonEncode(result),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      } catch (e) {
-        return Response.badRequest(
-          body: jsonEncode({'message': 'Invalid doctor ID'}),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      }
-    });
-
-    // Get doctor schedule
-    router.get('/api/doctors/<id>/schedule', (
-      Request request,
-      String id,
-    ) async {
-      final schedules = await db
-          .collection('doctor_schedules')
-          .find(where.eq('doctorId', id))
-          .toList();
-
-      final result = schedules.map((schedule) {
-        return {
-          'id': schedule['_id'].toString(),
-          'doctorId': schedule['doctorId'],
-          'doctorName': schedule['doctorName'],
-          'date': schedule['date'],
-          'day': schedule['day'],
-          'availableTimes': schedule['availableTimes'],
-        };
-      }).toList();
-
-      return Response.ok(
-        jsonEncode(result),
-        headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-      );
-    });
-
-    // Create an appointment
-    router.post('/api/appointments', (Request request) async {
-      try {
-        final body = await request.readAsString();
-        final data = jsonDecode(body) as Map<String, dynamic>;
-
-        final patientId = data['patientId']?.toString();
-        final doctorId = data['doctorId']?.toString();
-        final date = data['date']?.toString();
-        final time = data['time']?.toString();
-
-        if (patientId == null ||
-            patientId.isEmpty ||
-            doctorId == null ||
-            doctorId.isEmpty ||
-            date == null ||
-            date.isEmpty ||
-            time == null ||
-            time.isEmpty) {
-          return Response(
-            400,
-            body: jsonEncode({
-              'message': 'patientId, doctorId, date, and time are required.',
-            }),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-          );
-        }
-
-        // Check that the doctor exists.
-        final doctor = await db
-            .collection('doctors')
-            .findOne(where.eq('_id', ObjectId.fromHexString(doctorId)));
-
-        if (doctor == null) {
-          return Response(
-            404,
-            body: jsonEncode({'message': 'Doctor not found.'}),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-          );
-        }
-
-        final appointment = {
-          'patientId': patientId,
-          'doctorId': doctorId,
-          'doctorName': doctor['name'],
-          'hospital': doctor['hospital'],
-          'date': date,
-          'time': time,
-          'reason': data['reason']?.toString() ?? 'General Checkup',
-          'status': 'confirmed',
-          'createdAt': DateTime.now().toUtc().toIso8601String(),
-        };
-
-        final result = await db
-            .collection('appointments')
-            .insertOne(appointment);
-
-        return Response(
-          201,
-          body: jsonEncode({
-            'message': 'Appointment booked successfully.',
-            'appointment': {
-              ...appointment,
-              'id': result.id is ObjectId
-                  ? (result.id as ObjectId).oid
-                  : result.id.toString(),
-            },
-          }),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      } on FormatException {
-        return Response(
-          400,
-          body: jsonEncode({'message': 'Invalid JSON or ID format.'}),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      } catch (e) {
-        return Response(
-          500,
-          body: jsonEncode({'message': 'Failed to book appointment.'}),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      }
-    });
-
-    // Reschedule an appointment
-    router.patch('/api/appointments/<id>/reschedule', (
-      Request request,
-      String id,
-    ) async {
-      try {
-        if (!RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(id)) {
-        return Response.badRequest(
-          body: jsonEncode({'message': 'Invalid appointment ID.'}),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      }
-
-        final appointmentId = ObjectId.fromHexString(id);
-
-        final body = await request.readAsString();
-        final data = jsonDecode(body) as Map<String, dynamic>;
-
-        final date = data['date']?.toString();
-        final time = data['time']?.toString();
-
-        if (date == null || date.isEmpty || time == null || time.isEmpty) {
-          return Response(
-            400,
-            body: jsonEncode({'message': 'Date and time are required.'}),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-          );
-        }
-
-        final appointments = db.collection('appointments');
-
-        final appointment = await appointments.findOne(
-          where.eq('_id', appointmentId),
-        );
-
-        if (appointment == null) {
-          return Response.notFound(
-            jsonEncode({'message': 'Appointment not found.'}),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-          );
-        }
-
-        if (appointment['status'] == 'cancelled') {
-          return Response(
-            409,
-            body: jsonEncode({
-              'message': 'Cancelled appointments cannot be rescheduled.',
-            }),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-          );
-        }
-
-        await appointments.updateOne(
-          where.eq('_id', appointmentId),
-          modify
-              .set('date', date)
-              .set('time', time)
-              .set('status', 'confirmed')
-              .set('updatedAt', DateTime.now().toUtc().toIso8601String()),
-        );
-
-        return Response.ok(
-          jsonEncode({
-            'message': 'Appointment rescheduled successfully.',
-            'appointment': {
-              'id': id,
-              'patientId': appointment['patientId'],
-              'doctorId': appointment['doctorId'],
-              'doctorName': appointment['doctorName'],
-              'hospital': appointment['hospital'],
-              'date': date,
-              'time': time,
-              'reason': appointment['reason'],
-              'status': 'confirmed',
-            },
-          }),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      } on FormatException {
-        return Response.badRequest(
-          body: jsonEncode({'message': 'Invalid JSON or appointment ID.'}),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      } catch (e) {
-        return Response(
-          500,
-          body: jsonEncode({'message': 'Failed to reschedule appointment.'}),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-        );
-      }
-    });
-    
-    // Cancel an appointment
-    router.patch('/api/appointments/<id>/cancel', (
-      Request request,
-      String id,
-    ) async {
-      try {
-        // Validate appointment ID first
-        if (!RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(id)) {
-          return Response.badRequest(
-            body: jsonEncode({
-              'message': 'Invalid appointment ID.',
-            }),
-            headers: {
-              HttpHeaders.contentTypeHeader: 'application/json',
-            },
-          );
-        }
-
-        final appointments = db.collection('appointments');
-        final appointmentId = ObjectId.fromHexString(id);
-
-        final appointment = await appointments.findOne(
-          where.eq('_id', appointmentId),
-        );
-
-        if (appointment == null) {
-          return Response.notFound(
-            jsonEncode({
-              'message': 'Appointment not found.',
-            }),
-            headers: {
-              HttpHeaders.contentTypeHeader: 'application/json',
-            },
-          );
-        }
-
-        if (appointment['status'] == 'cancelled') {
-          return Response(
-            409,
-            body: jsonEncode({
-              'message': 'Appointment is already cancelled.',
-            }),
-            headers: {
-              HttpHeaders.contentTypeHeader: 'application/json',
-            },
-          );
-        }
-
-        await appointments.updateOne(
-          where.eq('_id', appointmentId),
-          modify
-              .set('status', 'cancelled')
-              .set('updatedAt', DateTime.now().toUtc().toIso8601String()),
-        );
-
-        return Response.ok(
-          jsonEncode({
-            'message': 'Appointment cancelled successfully.',
-            'appointment': {
-              'id': id,
-              'patientId': appointment['patientId'],
-              'doctorId': appointment['doctorId'],
-              'doctorName': appointment['doctorName'],
-              'hospital': appointment['hospital'],
-              'date': appointment['date'],
-              'time': appointment['time'],
-              'reason': appointment['reason'],
-              'status': 'cancelled',
-            },
-          }),
-          headers: {
-            HttpHeaders.contentTypeHeader: 'application/json',
-          },
-        );
-      } catch (e) {
-        print('Cancel appointment error: $e');
-
-        return Response(
-          500,
-          body: jsonEncode({
-            'message': 'Failed to cancel appointment.',
-          }),
-          headers: {
-            HttpHeaders.contentTypeHeader: 'application/json',
-          },
-        );
-      }
-    });
-
-    // Get appointments for a patient
-    router.get('/api/appointments/<userId>', (
-      Request request,
-      String userId,
-    ) async {
-      final appointments = await db
-          .collection('appointments')
-          .find(where.eq('patientId', userId))
-          .toList();
-
-      final result = appointments.map((appointment) {
-        return {
-          'id': (appointment['_id'] as ObjectId).oid,
-          'patientId': appointment['patientId'],
-          'doctorId': appointment['doctorId'],
-          'doctorName': appointment['doctorName'],
-          'hospital': appointment['hospital'],
-          'date': appointment['date'],
-          'time': appointment['time'],
-          'reason': appointment['reason'],
-          'status': appointment['status'],
-          'createdAt': appointment['createdAt'],
-        };
-      }).toList();
-
-      return Response.ok(
-        jsonEncode(result),
-        headers: {HttpHeaders.contentTypeHeader: 'application/json'},
-      );
-    });
-
+    // Every route needs a login token, except the public ones listed in
+    // lib/middleware/auth_middleware.dart.
     final handler = const Pipeline()
         .addMiddleware(logRequests())
+        .addMiddleware(authMiddleware(authService, db))
         .addHandler(router.call);
 
     final server = await shelf_io.serve(handler, InternetAddress.anyIPv4, 8080);
 
     print('Hospital API running at http://localhost:${server.port}');
+
+    // Starts after the server is up. Runs once now, then every minute.
+    expiry.start();
   } catch (e) {
     print('Failed to start API: $e');
   }
