@@ -410,12 +410,13 @@ import 'package:shelf/shelf.dart';
 
 import 'package:hospital_api/middleware/auth_middleware.dart';
 import 'package:hospital_api/services/appointment_expiry.dart';
+import 'package:hospital_api/utils/fee.dart';
 import 'package:hospital_api/utils/slot.dart';
 
 class AppointmentController {
   final Db db;
 
-  /// Fee charged for every appointment, in US dollars.
+  /// Default fee in US dollars, for doctors without their own `feeUsd`.
   final double appointmentFeeUsd;
 
   /// Frees the slot of appointments that are not paid in time.
@@ -684,6 +685,10 @@ class AppointmentController {
 
       final bookedAt = DateTime.now().toUtc();
 
+      // Each doctor can have their own fee. The amount is copied into the
+      // payment now, so a later fee change does not affect this booking.
+      final feeUsd = feeForDoctor(doctor, appointmentFeeUsd);
+
       final appointment = {
         'patientId': patientId,
         'doctorId': doctorId,
@@ -714,7 +719,7 @@ class AppointmentController {
       final payment = {
         'appointmentId': result.id,
         'patientId': patientId,
-        'amount': appointmentFeeUsd,
+        'amount': feeUsd,
         'currency': 'USD',
         'paymentMethod': 'CutLuy KHQR',
         'status': 'pending',
@@ -728,7 +733,7 @@ class AppointmentController {
         body: jsonEncode({
           'message': 'Appointment booked successfully.',
           'payment': {
-            'amount': appointmentFeeUsd,
+            'amount': feeUsd,
             'currency': 'USD',
             'status': 'pending',
             'payBy': appointment['payBy'],

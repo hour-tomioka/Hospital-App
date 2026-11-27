@@ -7,12 +7,16 @@ import 'package:shelf/shelf.dart';
 
 import 'package:hospital_api/middleware/auth_middleware.dart';
 import 'package:hospital_api/services/schedule_service.dart';
+import 'package:hospital_api/utils/fee.dart';
 import 'package:hospital_api/utils/slot.dart';
 
 class DoctorController {
   final Db db;
 
-  DoctorController(this.db);
+  /// Fee for doctors without their own `feeUsd`, in US dollars.
+  final double defaultFeeUsd;
+
+  DoctorController(this.db, {this.defaultFeeUsd = 0.25});
 
   late final ScheduleService _schedules = ScheduleService(db);
 
@@ -31,6 +35,8 @@ class DoctorController {
         'experience': doctor['experience'],
         'languages': doctor['languages'],
         'available': doctor['available'],
+        'feeUsd': feeForDoctor(doctor, defaultFeeUsd),
+        'currency': 'USD',
       };
     }).toList();
 
@@ -73,6 +79,8 @@ class DoctorController {
         'experience': doctor['experience'],
         'languages': doctor['languages'],
         'available': doctor['available'],
+        'feeUsd': feeForDoctor(doctor, defaultFeeUsd),
+        'currency': 'USD',
       };
 
       return Response.ok(

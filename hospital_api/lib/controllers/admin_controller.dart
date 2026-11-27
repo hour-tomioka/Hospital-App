@@ -6,6 +6,7 @@ import 'package:shelf/shelf.dart';
 import 'package:hospital_api/middleware/auth_middleware.dart';
 import 'package:hospital_api/services/auth_service.dart';
 import 'package:hospital_api/services/password_hasher.dart';
+import 'package:hospital_api/utils/fee.dart';
 import 'package:hospital_api/utils/slot.dart';
 
 /// Everything under /api/admin. Every handler first calls
@@ -57,6 +58,8 @@ class AdminController {
       'experience': doctor['experience'],
       'languages': doctor['languages'],
       'available': doctor['available'],
+      // null means the doctor is charged the default fee.
+      'feeUsd': parseFeeUsd(doctor['feeUsd']),
     };
   }
 
@@ -164,7 +167,7 @@ class AdminController {
         iterations: authService.passwordIterations,
       ),
       'role': role,
-      if (doctorId != null) 'doctorId': doctorId,
+      'doctorId': ?doctorId,
       'tokenVersion': 0,
       'createdAt': DateTime.now().toUtc().toIso8601String(),
     };
@@ -187,8 +190,9 @@ class AdminController {
   // ---------------------------------------------------------------------------
 
   /// POST /api/admin/doctors
-  /// { "name", "specialty", "hospital", "experience"?, "languages"?,
-  ///   "available"?, "rating"?, "reviewCount"? }
+  /// { "name", "specialty", "hospital", "feeUsd"?, "experience"?,
+  ///   "languages"?, "available"?, "rating"?, "reviewCount"? }
+  /// Without feeUsd the doctor is charged the default fee.
   Future<Response> createDoctor(Request request) async {
     final denied = denyUnlessAdmin(request);
 
@@ -222,6 +226,16 @@ class AdminController {
         });
       }
 
+      double? feeUsd;
+
+      if (data['feeUsd'] != null) {
+        feeUsd = parseFeeUsd(data['feeUsd']);
+
+        if (feeUsd == null) {
+          return jsonResponse(400, {'message': feeRangeMessage});
+        }
+      }
+
       final doctor = <String, dynamic>{
         '_id': ObjectId(),
         'name': name,
@@ -232,6 +246,7 @@ class AdminController {
         'experience': data['experience'] ?? '',
         'languages': languages ?? <String>[],
         'available': data['available'] is bool ? data['available'] : true,
+        'feeUsd': ?feeUsd,
       };
 
       final inserted = await db.collection('doctors').insertOne(doctor);
@@ -252,7 +267,9 @@ class AdminController {
   }
 
   /// PATCH `/api/admin/doctors/<id>`
-  /// Any of: name, specialty, hospital, experience, languages, available.
+  /// Any of: name, specialty, hospital, feeUsd, experience, languages,
+  /// available. Send "feeUsd": null to go back to the default fee.
+  /// A new fee only applies to new bookings.
   Future<Response> updateDoctor(Request request, String id) async {
     final denied = denyUnlessAdmin(request);
 
@@ -309,7 +326,23 @@ class AdminController {
         changes['available'] = data['available'];
       }
 
-      if (changes.isEmpty) {
+      var clearFee = false;
+
+      if (data.containsKey('feeUsd')) {
+        if (data['feeUsd'] == null) {
+          clearFee = true;
+        } else {
+          final feeUsd = parseFeeUsd(data['feeUsd']);
+
+          if (feeUsd == null) {
+            return jsonResponse(400, {'message': feeRangeMessage});
+          }
+
+          changes['feeUsd'] = feeUsd;
+        }
+      }
+
+      if (changes.isEmpty && !clearFee) {
         return jsonResponse(400, {'message': 'Nothing to change.'});
       }
 
@@ -320,6 +353,10 @@ class AdminController {
       final update = modify;
 
       changes.forEach((key, value) => update.set(key, value));
+
+      if (clearFee) {
+        update.unset('feeUsd');
+      }
 
       await db.collection('doctors').updateOne(
         where.eq('_id', ObjectId.fromHexString(id)),

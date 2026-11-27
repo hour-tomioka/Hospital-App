@@ -83,7 +83,7 @@ Future<void> main() async {
         ? configuredFee
         : 0.25;
 
-    print('Appointment fee: $appointmentFeeUsd USD');
+    print('Default appointment fee: $appointmentFeeUsd USD');
 
     // Unpaid appointments expire after PAYMENT_DEADLINE_MINUTES (default 15).
     final expiry = AppointmentExpiry.fromEnv(db);
@@ -97,7 +97,10 @@ Future<void> main() async {
     registerAuthRoutes(router, authController);
 
     // Doctor Controller
-    final doctorController = DoctorController(db);
+    final doctorController = DoctorController(
+      db,
+      defaultFeeUsd: appointmentFeeUsd,
+    );
     registerDoctorRoutes(router, doctorController);
 
     // What a logged-in doctor can do (/api/doctor/...)
