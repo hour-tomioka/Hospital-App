@@ -14,6 +14,9 @@ import 'package:hospital_api/routes/appointment_routes.dart';
 import 'package:hospital_api/controllers/patient_controller.dart';
 import 'package:hospital_api/routes/patient_routes.dart';
 
+import 'package:hospital_api/controllers/review_controller.dart';
+import 'package:hospital_api/routes/review_routes.dart';
+
 import 'package:hospital_api/controllers/payment_controller.dart';
 import 'package:hospital_api/routes/payment_routes.dart';
 
@@ -59,6 +62,16 @@ Future<void> main() async {
           .createIndex(key: 'slotKey', unique: true, sparse: true);
     } catch (e) {
       print('Warning: could not create the unique slot index: $e');
+    }
+
+    // One review per appointment, even if two requests arrive at once.
+    // Older reviews without an appointmentId are ignored.
+    try {
+      await db
+          .collection('reviews')
+          .createIndex(key: 'appointmentId', unique: true, sparse: true);
+    } catch (e) {
+      print('Warning: could not create the unique review index: $e');
     }
 
     // Fails here, at startup, if JWT_SECRET is missing from .env.
@@ -123,6 +136,9 @@ Future<void> main() async {
     // Patient Controller
     final patientController = PatientController(db, authService);
     registerPatientRoutes(router, patientController);
+
+    // Review Controller
+    registerReviewRoutes(router, ReviewController(db));
 
     // Payment Controller
     final paymentController = PaymentController(

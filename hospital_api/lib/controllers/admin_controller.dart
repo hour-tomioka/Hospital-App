@@ -363,12 +363,14 @@ class AdminController {
         update,
       );
 
-      // Schedules keep a copy of the doctor's name.
+      // Schedules and appointments keep a copy of the doctor's name.
       if (changes.containsKey('name')) {
-        await db.collection('doctor_schedules').updateMany(
-          where.eq('doctorId', id),
-          modify.set('doctorName', changes['name']),
-        );
+        for (final collection in ['doctor_schedules', 'appointments']) {
+          await db.collection(collection).updateMany(
+            where.eq('doctorId', id),
+            modify.set('doctorName', changes['name']),
+          );
+        }
       }
 
       final doctor = await _findDoctor(id);
