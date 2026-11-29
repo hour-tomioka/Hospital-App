@@ -20,6 +20,9 @@ import 'package:hospital_api/routes/review_routes.dart';
 import 'package:hospital_api/controllers/notification_controller.dart';
 import 'package:hospital_api/routes/notification_routes.dart';
 
+import 'package:hospital_api/controllers/medical_record_controller.dart';
+import 'package:hospital_api/routes/medical_record_routes.dart';
+
 import 'package:hospital_api/controllers/payment_controller.dart';
 import 'package:hospital_api/routes/payment_routes.dart';
 
@@ -75,6 +78,16 @@ Future<void> main() async {
           .createIndex(key: 'appointmentId', unique: true, sparse: true);
     } catch (e) {
       print('Warning: could not create the unique review index: $e');
+    }
+
+    // One medical record per appointment. Older records without an
+    // appointmentId are ignored.
+    try {
+      await db
+          .collection('medical_records')
+          .createIndex(key: 'appointmentId', unique: true, sparse: true);
+    } catch (e) {
+      print('Warning: could not create the medical record index: $e');
     }
 
     // Makes "my notifications, newest first" fast.
@@ -154,6 +167,9 @@ Future<void> main() async {
 
     // Notification Controller
     registerNotificationRoutes(router, NotificationController(db));
+
+    // Medical Record Controller
+    registerMedicalRecordRoutes(router, MedicalRecordController(db));
 
     // Payment Controller
     final paymentController = PaymentController(
