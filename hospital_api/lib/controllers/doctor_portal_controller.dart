@@ -4,6 +4,7 @@ import 'package:mongo_dart/mongo_dart.dart';
 import 'package:shelf/shelf.dart';
 
 import 'package:hospital_api/middleware/auth_middleware.dart';
+import 'package:hospital_api/services/notification_service.dart';
 import 'package:hospital_api/services/schedule_service.dart';
 import 'package:hospital_api/utils/slot.dart';
 
@@ -24,6 +25,8 @@ class DoctorPortalController {
   final Db db;
 
   DoctorPortalController(this.db);
+
+  late final NotificationService _notify = NotificationService(db);
 
   late final ScheduleService _schedules = ScheduleService(db);
 
@@ -180,6 +183,14 @@ class DoctorPortalController {
           'message': 'This appointment was just changed. Reload and try again.',
         });
       }
+
+      await _notify.toPatient(
+        appointment,
+        type: 'appointment_completed',
+        title: 'Visit completed',
+        message: 'Your visit with ${_notify.describe(appointment)} is '
+            'complete. You can now leave a review.',
+      );
 
       return jsonResponse(200, {
         'message': 'Appointment marked as completed.',

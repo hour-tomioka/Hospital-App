@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:dotenv/dotenv.dart';
 import 'package:mongo_dart/mongo_dart.dart';
 
+import 'package:hospital_api/services/notification_service.dart';
+
 /// Frees the time slot of appointments that were never paid.
 ///
 /// A new appointment must be paid within [deadline]. After that it becomes
@@ -22,6 +24,8 @@ class AppointmentExpiry {
 
   Timer? _timer;
   bool _running = false;
+
+  late final NotificationService _notify = NotificationService(db);
 
   AppointmentExpiry(this.db, {this.deadline = const Duration(minutes: 15)});
 
@@ -160,6 +164,14 @@ class AppointmentExpiry {
       await payments.updateOne(
         where.eq('appointmentId', appointment['_id']).eq('status', 'pending'),
         modify.set('status', 'expired').set('expiredAt', stamp),
+      );
+
+      await _notify.toPatient(
+        appointment,
+        type: 'appointment_expired',
+        title: 'Booking expired',
+        message: 'Your booking with ${_notify.describe(appointment)} was not '
+            'paid in time, so the time was released. You can book again.',
       );
 
       expired++;

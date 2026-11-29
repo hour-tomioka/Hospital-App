@@ -6,6 +6,7 @@ import 'package:shelf/shelf.dart';
 import 'package:hospital_api/middleware/auth_middleware.dart';
 import 'package:hospital_api/services/appointment_expiry.dart';
 import 'package:hospital_api/services/cutluy_service.dart';
+import 'package:hospital_api/services/notification_service.dart';
 
 /// Payments through CutLuy (Bakong KHQR, always in USD).
 ///
@@ -17,6 +18,8 @@ class PaymentController {
   final Db db;
   final CutLuyService cutLuy;
   final AppointmentExpiry expiry;
+
+  late final NotificationService _notify = NotificationService(db);
 
   PaymentController({
     required this.db,
@@ -503,6 +506,17 @@ class PaymentController {
           .collection('appointments')
           .findOne(where.eq('_id', payment['appointmentId']));
 
+      if (appointment != null) {
+        await _notify.toPatient(
+          appointment,
+          type: 'refund_pending',
+          title: 'Payment received, refund pending',
+          message: 'We received your payment for ${_notify.describe(appointment)}, '
+              'but this booking was no longer waiting for payment. '
+              'The clinic will refund you.',
+        );
+      }
+
       return jsonResponse(200, {
         'message': 'Payment received but the appointment is not active. '
             'Flagged for refund.',
@@ -510,6 +524,28 @@ class PaymentController {
         'appointmentStatus': appointment?['status'],
         'needsRefund': true,
       });
+    }
+
+    final confirmed = await db
+        .collection('appointments')
+        .findOne(where.eq('_id', payment['appointmentId']));
+
+    if (confirmed != null) {
+      await _notify.toPatient(
+        confirmed,
+        type: 'appointment_confirmed',
+        title: 'Appointment confirmed',
+        message: 'Payment received. Your appointment with '
+            '${_notify.describe(confirmed)} is confirmed.',
+      );
+
+      await _notify.toDoctor(
+        confirmed,
+        type: 'new_appointment',
+        title: 'New appointment',
+        message: 'New confirmed appointment on ${confirmed['date']} at '
+            '${confirmed['time']}. Reason: ${confirmed['reason'] ?? '-'}.',
+      );
     }
 
     return jsonResponse(200, {

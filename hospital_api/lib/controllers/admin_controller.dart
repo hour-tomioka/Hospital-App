@@ -5,6 +5,7 @@ import 'package:shelf/shelf.dart';
 
 import 'package:hospital_api/middleware/auth_middleware.dart';
 import 'package:hospital_api/services/auth_service.dart';
+import 'package:hospital_api/services/notification_service.dart';
 import 'package:hospital_api/services/password_hasher.dart';
 import 'package:hospital_api/utils/fee.dart';
 import 'package:hospital_api/utils/slot.dart';
@@ -21,6 +22,8 @@ class AdminController {
   final AuthService authService;
 
   AdminController({required this.db, required this.authService});
+
+  late final NotificationService _notify = NotificationService(db);
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -899,6 +902,30 @@ class AdminController {
               ? 'This payment was already marked as refunded.'
               : 'This payment is not waiting for a refund.',
         });
+      }
+
+      final payment = await payments.findOne(where.eq('_id', paymentId));
+
+      if (payment != null) {
+        final appointment = payment['appointmentId'] == null
+            ? null
+            : await db
+                .collection('appointments')
+                .findOne(where.eq('_id', payment['appointmentId']));
+
+        final what = appointment == null
+            ? ''
+            : ' for ${_notify.describe(appointment)}';
+
+        await _notify.send(
+          userId: payment['patientId'],
+          type: 'refund_sent',
+          title: 'Refund sent',
+          message: 'Your refund of ${payment['amount']} '
+              '${payment['currency'] ?? 'USD'}$what was sent.'
+              '${note.isEmpty ? '' : ' Note: $note'}',
+          appointmentId: payment['appointmentId'],
+        );
       }
 
       return jsonResponse(200, {'message': 'Marked as refunded.'});

@@ -410,6 +410,7 @@ import 'package:shelf/shelf.dart';
 
 import 'package:hospital_api/middleware/auth_middleware.dart';
 import 'package:hospital_api/services/appointment_expiry.dart';
+import 'package:hospital_api/services/notification_service.dart';
 import 'package:hospital_api/utils/fee.dart';
 import 'package:hospital_api/utils/slot.dart';
 
@@ -421,6 +422,8 @@ class AppointmentController {
 
   /// Frees the slot of appointments that are not paid in time.
   final AppointmentExpiry expiry;
+
+  late final NotificationService _notify = NotificationService(db);
 
   AppointmentController(
     this.db, {
@@ -925,6 +928,23 @@ class AppointmentController {
         });
       }
 
+      final moved = {...appointment, 'date': slot.date, 'time': slot.time};
+
+      await _notify.toPatient(
+        moved,
+        type: 'appointment_rescheduled',
+        title: 'Appointment rescheduled',
+        message: 'Your appointment is now with ${_notify.describe(moved)}.',
+      );
+
+      await _notify.toDoctor(
+        moved,
+        type: 'appointment_rescheduled',
+        title: 'Appointment moved',
+        message: 'An appointment on ${appointment['date']} at '
+            '${appointment['time']} moved to ${slot.date} at ${slot.time}.',
+      );
+
       return Response.ok(
         jsonEncode({
           'message': 'Appointment rescheduled successfully.',
@@ -1078,6 +1098,28 @@ class AppointmentController {
           );
           refundPending = true;
         }
+      }
+
+      final cancelledByAdmin = authUserOf(request)?.isAdmin == true;
+
+      await _notify.toPatient(
+        appointment,
+        type: 'appointment_cancelled',
+        title: 'Appointment cancelled',
+        message: 'Your appointment with ${_notify.describe(appointment)} was '
+            'cancelled${cancelledByAdmin ? ' by the clinic' : ''}.'
+            '${refundPending ? ' Your payment will be refunded.' : ''}',
+      );
+
+      // The doctor only cares about appointments that were paid.
+      if (appointment['status'] == 'confirmed') {
+        await _notify.toDoctor(
+          appointment,
+          type: 'appointment_cancelled',
+          title: 'Appointment cancelled',
+          message: 'The appointment on ${appointment['date']} at '
+              '${appointment['time']} was cancelled.',
+        );
       }
 
       return Response.ok(

@@ -17,6 +17,9 @@ import 'package:hospital_api/routes/patient_routes.dart';
 import 'package:hospital_api/controllers/review_controller.dart';
 import 'package:hospital_api/routes/review_routes.dart';
 
+import 'package:hospital_api/controllers/notification_controller.dart';
+import 'package:hospital_api/routes/notification_routes.dart';
+
 import 'package:hospital_api/controllers/payment_controller.dart';
 import 'package:hospital_api/routes/payment_routes.dart';
 
@@ -72,6 +75,15 @@ Future<void> main() async {
           .createIndex(key: 'appointmentId', unique: true, sparse: true);
     } catch (e) {
       print('Warning: could not create the unique review index: $e');
+    }
+
+    // Makes "my notifications, newest first" fast.
+    try {
+      await db.collection('notifications').createIndex(
+        keys: {'userId': 1, 'createdAt': -1},
+      );
+    } catch (e) {
+      print('Warning: could not create the notifications index: $e');
     }
 
     // Fails here, at startup, if JWT_SECRET is missing from .env.
@@ -139,6 +151,9 @@ Future<void> main() async {
 
     // Review Controller
     registerReviewRoutes(router, ReviewController(db));
+
+    // Notification Controller
+    registerNotificationRoutes(router, NotificationController(db));
 
     // Payment Controller
     final paymentController = PaymentController(
