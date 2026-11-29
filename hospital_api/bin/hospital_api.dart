@@ -23,6 +23,9 @@ import 'package:hospital_api/routes/notification_routes.dart';
 import 'package:hospital_api/controllers/medical_record_controller.dart';
 import 'package:hospital_api/routes/medical_record_routes.dart';
 
+import 'package:hospital_api/controllers/support_controller.dart';
+import 'package:hospital_api/routes/support_routes.dart';
+
 import 'package:hospital_api/controllers/payment_controller.dart';
 import 'package:hospital_api/routes/payment_routes.dart';
 
@@ -88,6 +91,15 @@ Future<void> main() async {
           .createIndex(key: 'appointmentId', unique: true, sparse: true);
     } catch (e) {
       print('Warning: could not create the medical record index: $e');
+    }
+
+    // Makes loading the messages of one support request fast.
+    try {
+      await db.collection('messages').createIndex(
+        keys: {'ticketId': 1, 'createdAt': 1},
+      );
+    } catch (e) {
+      print('Warning: could not create the messages index: $e');
     }
 
     // Makes "my notifications, newest first" fast.
@@ -170,6 +182,9 @@ Future<void> main() async {
 
     // Medical Record Controller
     registerMedicalRecordRoutes(router, MedicalRecordController(db));
+
+    // Support Controller
+    registerSupportRoutes(router, SupportController(db));
 
     // Payment Controller
     final paymentController = PaymentController(
