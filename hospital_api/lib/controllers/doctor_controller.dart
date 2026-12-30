@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:io';
 
@@ -42,30 +41,23 @@ class DoctorController {
 
     return Response.ok(
       jsonEncode(result),
-      headers: {
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
+      headers: {HttpHeaders.contentTypeHeader: 'application/json'},
     );
   }
 
   // GET: Get doctor by ID
-  Future<Response> getDoctorById(
-    Request request,
-    String id,
-  ) async {
+  Future<Response> getDoctorById(Request request, String id) async {
     try {
       final doctorId = ObjectId.fromHexString(id);
 
-      final doctor = await db.collection('doctors').findOne(
-        where.eq('_id', doctorId),
-      );
+      final doctor = await db
+          .collection('doctors')
+          .findOne(where.eq('_id', doctorId));
 
       if (doctor == null) {
         return Response.notFound(
           jsonEncode({'message': 'Doctor not found'}),
-          headers: {
-            HttpHeaders.contentTypeHeader: 'application/json',
-          },
+          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
         );
       }
 
@@ -85,25 +77,18 @@ class DoctorController {
 
       return Response.ok(
         jsonEncode(result),
-        headers: {
-          HttpHeaders.contentTypeHeader: 'application/json',
-        },
+        headers: {HttpHeaders.contentTypeHeader: 'application/json'},
       );
     } catch (e) {
       return Response.badRequest(
         body: jsonEncode({'message': 'Invalid doctor ID'}),
-        headers: {
-          HttpHeaders.contentTypeHeader: 'application/json',
-        },
+        headers: {HttpHeaders.contentTypeHeader: 'application/json'},
       );
     }
   }
 
   // GET: Get doctor schedule
-  Future<Response> getDoctorSchedule(
-    Request request,
-    String id,
-  ) async {
+  Future<Response> getDoctorSchedule(Request request, String id) async {
     final schedules = await db
         .collection('doctor_schedules')
         .find(where.eq('doctorId', id))
@@ -122,11 +107,10 @@ class DoctorController {
 
     return Response.ok(
       jsonEncode(result),
-      headers: {
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
+      headers: {HttpHeaders.contentTypeHeader: 'application/json'},
     );
   }
+
   // GET: Times still open for a doctor on one date
   //   /api/doctors/<id>/slots?date=YYYY-MM-DD
   //
@@ -147,9 +131,9 @@ class DoctorController {
         });
       }
 
-      final doctor = await db.collection('doctors').findOne(
-        where.eq('_id', ObjectId.fromHexString(id)),
-      );
+      final doctor = await db
+          .collection('doctors')
+          .findOne(where.eq('_id', ObjectId.fromHexString(id)));
 
       if (doctor == null) {
         return jsonResponse(404, {'message': 'Doctor not found'});
@@ -166,7 +150,8 @@ class DoctorController {
       };
 
       if (doctor['available'] == false) {
-        answer['message'] = 'This doctor is not accepting appointments right now.';
+        answer['message'] =
+            'This doctor is not accepting appointments right now.';
 
         return jsonResponse(200, answer);
       }
@@ -182,7 +167,8 @@ class DoctorController {
       final times = schedule.timesOn(weekday);
 
       if (times.isEmpty) {
-        answer['message'] = 'The doctor does not work on ${weekdayNames[weekday - 1]}s.';
+        answer['message'] =
+            'The doctor does not work on ${weekdayNames[weekday - 1]}s.';
 
         return jsonResponse(200, answer);
       }
@@ -191,10 +177,11 @@ class DoctorController {
       final held = await db
           .collection('appointments')
           .find(
-            where
-                .eq('doctorId', id)
-                .eq('date', date)
-                .oneFrom('status', ['pending_payment', 'confirmed', 'completed']),
+            where.eq('doctorId', id).eq('date', date).oneFrom('status', [
+              'pending_payment',
+              'confirmed',
+              'completed',
+            ]),
           )
           .toList();
 
